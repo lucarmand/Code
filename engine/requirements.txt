@@ -1,0 +1,6 @@
+numpy>=1.26
+pandas>=2.1
+PyYAML>=6.0
+requests>=2.31
+# optional, only for broker: tradelocker
+# tradelocker>=0.50

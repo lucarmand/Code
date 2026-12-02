@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+engine/data/
+data/
+backtest_out/
+*.ex5
+.env

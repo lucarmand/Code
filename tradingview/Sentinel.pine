@@ -1,0 +1,251 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0
+// SENTINEL — gated trend-pullback strategy (same rules as the MT5 EA and the Python engine)
+// SCOUT -> ANALYST -> SKEPTIC -> RISK -> alert to the execution engine (Tradovate / TradeLocker)
+//
+// ALERT SETUP: Create Alert -> Condition: "Sentinel" -> "alert() function calls only"
+//              Webhook URL: https://<your-engine-host>/signal      Message: leave as is (built by the script)
+//@version=6
+strategy("Sentinel Trend-Pullback", shorttitle = "Sentinel", overlay = true, initial_capital = 10000,
+      pyramiding = 0, process_orders_on_close = false, calc_on_every_tick = false, max_labels_count = 500,
+      default_qty_type = strategy.fixed, default_qty_value = 1, slippage = 1)
+
+// ─────────── inputs ───────────
+grpS = "Strategy"
+emaFastLen   = input.int(20, "EMA fast", minval = 2, group = grpS)
+emaMidLen    = input.int(50, "EMA mid", minval = 2, group = grpS)
+emaTrendLen  = input.int(200, "EMA trend", minval = 2, group = grpS)
+slopeBars    = input.int(10, "Trend slope bars", minval = 1, group = grpS)
+adxLen       = input.int(14, "ADX length", group = grpS)
+adxMin       = input.float(20, "ADX min", group = grpS)
+atrLen       = input.int(14, "ATR length", group = grpS)
+pbBars       = input.int(5, "Pullback lookback bars", minval = 1, group = grpS)
+bufAtr       = input.float(0.25, "Stop buffer (ATR)", group = grpS)
+minStopAtr   = input.float(0.75, "Min stop (ATR)", group = grpS)
+maxStopAtr   = input.float(3.0, "Max stop (ATR)", group = grpS)
+maxExtAtr    = input.float(1.5, "Max extension from EMA fast (ATR)", group = grpS)
+targetR      = input.float(2.0, "Target (R)", group = grpS)
+beR          = input.float(1.0, "Breakeven at (R)", group = grpS)
+trailStartR  = input.float(1.5, "Trail starts at (R)", group = grpS)
+trailAtr     = input.float(2.5, "Trail distance (ATR)", group = grpS)
+maxBars      = input.int(40, "Time exit (bars)", group = grpS)
+regimeLen    = input.int(100, "ATR regime length", group = grpS)
+regMin       = input.float(0.6, "ATR regime min", group = grpS)
+regMax       = input.float(2.5, "ATR regime max", group = grpS)
+
+grpR = "Risk (never inferred)"
+riskPct      = input.float(0.5, "Risk per trade %", minval = 0.01, maxval = 2, step = 0.05, group = grpR)
+maxDailyPct  = input.float(2.0, "Max daily loss %", group = grpR)
+maxDDPct     = input.float(6.0, "Max drawdown %", group = grpR)
+minRR        = input.float(1.5, "Min net reward:risk", group = grpR)
+maxSpreadPct = input.float(10, "Max spread % of stop", group = grpR)
+spreadTicks  = input.float(1, "Assumed spread (ticks)", group = grpR)
+commPerUnit  = input.float(0.0, "Commission per contract/unit, round turn", group = grpR)
+qtyStep      = input.float(1, "Qty step (futures 1, forex units e.g. 1000)", group = grpR)
+maxQty       = input.float(5, "Max qty", group = grpR)
+maxTradesDay = input.int(4, "Max trades per day", group = grpR)
+maxConsec    = input.int(3, "Max consecutive losses", group = grpR)
+cooldownBars = input.int(8, "Cooldown bars after streak", group = grpR)
+sess         = input.session("0700-1630", "Trading session (UTC)", group = grpR)
+
+grpW = "Webhook / display"
+secret       = input.string("", "Webhook secret (letters/digits, same as engine)", group = grpW)
+sendAlerts   = input.bool(true, "Send alert() webhooks", group = grpW)
+showRejects  = input.bool(true, "Label rejected setups", group = grpW)
+
+strategy.risk.max_intraday_loss(maxDailyPct, strategy.percent_of_equity)
+strategy.risk.max_drawdown(maxDDPct, strategy.percent_of_equity)
+
+// ─────────── SCOUT ───────────
+emaF = ta.ema(close, emaFastLen)
+emaM = ta.ema(close, emaMidLen)
+emaT = ta.ema(close, emaTrendLen)
+atr  = ta.atr(atrLen)
+[diP, diM, adx] = ta.dmi(adxLen, adxLen)
+atrRatio = atr / ta.sma(atr, regimeLen)
+inSession = not na(time(timeframe.period, sess, "UTC"))
+
+bool touchedL = false
+bool shallowL = true
+bool touchedS = false
+bool shallowS = true
+for j = 1 to pbBars
+    if low[j] <= emaF[j]
+        touchedL := true
+    if close[j] <= emaM[j]
+        shallowL := false
+    if high[j] >= emaF[j]
+        touchedS := true
+    if close[j] >= emaM[j]
+        shallowS := false
+
+trendUp = close > emaT and emaM > emaT and emaT > emaT[slopeBars]
+trendDn = close < emaT and emaM < emaT and emaT < emaT[slopeBars]
+strong  = adx >= adxMin
+setupL  = trendUp and strong and touchedL and shallowL and close > high[1] and close > emaF and close > open
+setupS  = trendDn and strong and touchedS and shallowS and close < low[1] and close < emaF and close < open
+
+// ─────────── ANALYST ───────────
+loPB  = ta.lowest(low, pbBars + 1)
+hiPB  = ta.highest(high, pbBars + 1)
+distL = math.max(close - (loPB - bufAtr * atr), minStopAtr * atr)
+distS = math.max((hiPB + bufAtr * atr) - close, minStopAtr * atr)
+extL  = (close - emaF) / atr
+extS  = (emaF - close) / atr
+
+// ─────────── SKEPTIC ───────────
+spread = spreadTicks * syminfo.mintick
+costPx = spread + syminfo.mintick + commPerUnit / syminfo.pointvalue
+
+f_skeptic(float dist, float ext) =>
+    string r = ""
+    if not inSession
+        r := "session"
+    else if atrRatio < regMin or atrRatio > regMax
+        r := "volatility regime"
+    else if dist > maxStopAtr * atr
+        r := "stop too wide"
+    else if ext > maxExtAtr
+        r := "chasing"
+    else if spread > maxSpreadPct / 100 * dist
+        r := "spread"
+    else if (targetR * dist - costPx) / (dist + costPx) < minRR
+        r := "net R:R"
+    r
+
+// ─────────── RISK ───────────
+var int consec = 0
+var int cooldownUntil = -1
+var int tradesToday = 0
+if ta.change(dayofmonth(time, "UTC")) != 0
+    tradesToday := 0
+if strategy.closedtrades > strategy.closedtrades[1]
+    float pnl = strategy.closedtrades.profit(strategy.closedtrades - 1)
+    consec := pnl < 0 ? consec + 1 : 0
+    if consec >= maxConsec
+        cooldownUntil := bar_index + cooldownBars
+        consec := 0
+
+f_qty(float dist) =>
+    float lossPerUnit = (dist + costPx) * syminfo.pointvalue
+    float raw = strategy.equity * riskPct / 100 / lossPerUnit
+    math.min(math.floor(raw / qtyStep) * qtyStep, maxQty)   // floor: never rounds risk up
+
+f_risk(float q) =>
+    string r = ""
+    if bar_index < cooldownUntil
+        r := "cooldown"
+    else if tradesToday >= maxTradesDay
+        r := "max trades/day"
+    else if q < qtyStep
+        r := "size below minimum"
+    r
+
+// ─────────── webhook payload ───────────
+f_num(float x) => na(x) ? "0" : str.tostring(x, "#.##########")
+f_json(string kind, string side, float entry, float stp, float tg, float ext) =>
+    '{"secret":"' + secret + '","id":"' + syminfo.tickerid + "-" + str.tostring(time_close) + "-" + kind +
+      '","type":"' + kind + '","symbol":"' + syminfo.ticker + '","side":"' + side +
+      '","entry":' + f_num(entry) + ',"stop":' + f_num(stp) + ',"target":' + f_num(tg) +
+      ',"atr":' + f_num(atr) + ',"atr_ratio":' + f_num(atrRatio) + ',"extension":' + f_num(ext) +
+      ',"high":' + f_num(high) + ',"low":' + f_num(low) + ',"close":' + f_num(close) +
+      ',"bar_time":' + str.tostring(time_close) + ',"tf":"' + timeframe.period + '"}'
+
+// ─────────── EXECUTION (strategy) + counters ───────────
+var float initR   = na
+var float curStop = na
+var float tgt     = na
+var float extreme = na
+var int cSignals  = 0
+var int cSkeptic  = 0
+var int cRisk     = 0
+var int cTraded   = 0
+
+flat = strategy.position_size == 0
+if flat and (setupL or setupS) and barstate.isconfirmed
+    bool isL  = setupL
+    float d   = isL ? distL : distS
+    float ext = isL ? extL : extS
+    float stp = isL ? close - d : close + d
+    float tg  = isL ? close + targetR * d : close - targetR * d
+    cSignals += 1
+    string sk = f_skeptic(d, ext)
+    float q   = f_qty(d)
+    string rk = sk == "" ? f_risk(q) : ""
+    if sk != "" or rk != ""
+        if sk != ""
+            cSkeptic += 1
+        else
+            cRisk += 1
+        if showRejects
+            label.new(bar_index, isL ? low : high, "✕ " + (sk != "" ? sk : rk),
+                  style = isL ? label.style_label_up : label.style_label_down,
+                  color = color.new(color.gray, 35), textcolor = color.white, size = size.tiny)
+    else
+        cTraded += 1
+        tradesToday += 1
+        initR   := d
+        curStop := stp
+        tgt     := tg
+        extreme := na
+        strategy.entry(isL ? "L" : "S", isL ? strategy.long : strategy.short, qty = q)
+        strategy.exit(isL ? "LX" : "SX", isL ? "L" : "S", stop = stp, limit = tg)
+        if sendAlerts
+            alert(f_json("entry", isL ? "long" : "short", close, stp, tg, ext), alert.freq_once_per_bar_close)
+
+// ─────────── MANAGEMENT (bar close; stops only tighten) ───────────
+inPos = strategy.position_size != 0
+if inPos
+    bool isLongPos = strategy.position_size > 0
+    bool justOpened = nz(strategy.position_size[1]) == 0
+    extreme := justOpened or na(extreme) ? (isLongPos ? high : low) : (isLongPos ? math.max(extreme, high) : math.min(extreme, low))
+    float ep = strategy.position_avg_price
+    int barsIn = bar_index - strategy.opentrades.entry_bar_index(0) + 1
+    float ns = curStop
+    if isLongPos
+        if extreme - ep >= beR * initR
+            ns := math.max(ns, ep)
+        if extreme - ep >= trailStartR * initR
+            ns := math.max(ns, extreme - trailAtr * atr)
+    else
+        if ep - extreme >= beR * initR
+            ns := math.min(ns, ep)
+        if ep - extreme >= trailStartR * initR
+            ns := math.min(ns, extreme + trailAtr * atr)
+    if barsIn >= maxBars
+        strategy.close_all(comment = "time exit")
+        if sendAlerts
+            alert(f_json("exit", isLongPos ? "long" : "short", close, curStop, tgt, 0.0), alert.freq_once_per_bar_close)
+    else
+        if ns != curStop
+            curStop := ns
+            strategy.exit(isLongPos ? "LX" : "SX", isLongPos ? "L" : "S", stop = curStop, limit = tgt)
+        if sendAlerts
+            alert(f_json("manage", isLongPos ? "long" : "short", close, curStop, tgt, 0.0), alert.freq_once_per_bar_close)
+
+// ─────────── visuals ───────────
+plot(emaF, "EMA fast", color.new(color.teal, 0))
+plot(emaM, "EMA mid", color.new(color.orange, 0))
+plot(emaT, "EMA trend", color.new(color.red, 0), 2)
+plot(inPos ? curStop : na, "Stop", color.new(color.red, 0), style = plot.style_linebr)
+plot(inPos ? tgt : na, "Target", color.new(color.green, 0), style = plot.style_linebr)
+bgcolor(inSession ? na : color.new(color.gray, 92), title = "Outside session")
+
+var table dash = table.new(position.top_right, 2, 8, bgcolor = color.new(#0b1220, 10), border_width = 1)
+if barstate.islast
+    netPct = (strategy.equity / strategy.initial_capital - 1) * 100
+    table.cell(dash, 0, 0, "SENTINEL", text_color = color.white)
+    table.cell(dash, 1, 0, inSession ? "in session" : "closed", text_color = inSession ? color.lime : color.gray)
+    table.cell(dash, 0, 1, "Signals", text_color = color.silver)
+    table.cell(dash, 1, 1, str.tostring(cSignals), text_color = color.white)
+    table.cell(dash, 0, 2, "Skeptic rejected", text_color = color.silver)
+    table.cell(dash, 1, 2, str.tostring(cSkeptic), text_color = color.orange)
+    table.cell(dash, 0, 3, "Risk rejected", text_color = color.silver)
+    table.cell(dash, 1, 3, str.tostring(cRisk), text_color = color.orange)
+    table.cell(dash, 0, 4, "Traded", text_color = color.silver)
+    table.cell(dash, 1, 4, str.tostring(cTraded), text_color = color.white)
+    table.cell(dash, 0, 5, "Net %", text_color = color.silver)
+    table.cell(dash, 1, 5, str.tostring(netPct, "#.##") + "%", text_color = netPct >= 0 ? color.lime : color.red)
+    table.cell(dash, 0, 6, "Max DD", text_color = color.silver)
+    table.cell(dash, 1, 6, str.tostring(strategy.max_drawdown, "#.##"), text_color = color.white)
+    table.cell(dash, 0, 7, "Losing streak", text_color = color.silver)
+    table.cell(dash, 1, 7, str.tostring(consec) + "/" + str.tostring(maxConsec), text_color = color.white)

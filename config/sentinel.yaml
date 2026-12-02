@@ -1,0 +1,102 @@
+# =====================================================================
+# SENTINEL — operator configuration
+# Every value under `risk`, `strategy` and each instrument is REQUIRED.
+# The engine refuses to start if any is missing. Limits are never inferred.
+# Secrets (passwords, API keys, webhook secret) are read from environment
+# variables only — never put them in this file.
+# =====================================================================
+
+# --- Safety: THREE keys are needed to send a real order -------------
+#   1) mode: live   2) allow_live: true   3) start with the --arm flag
+mode: paper                 # paper | live
+allow_live: false
+
+broker: paper               # paper | tradovate | tradelocker
+signal_source: webhook      # webhook (TradingView alerts) | native (engine reads broker bars)
+symbols: [EURUSD]           # symbols the native loop scans
+timeframe_minutes: 15
+poll_seconds: 10
+paper_equity: 10000
+
+journal_path: data/journal.jsonl
+state_path: data/state.json
+
+strategy:
+  ema_fast: 20
+  ema_mid: 50
+  ema_trend: 200
+  trend_slope_bars: 10
+  adx_len: 14
+  adx_min: 20
+  atr_len: 14
+  pullback_bars: 5
+  stop_buffer_atr: 0.25
+  min_stop_atr: 0.75
+  max_stop_atr: 3.0
+  max_extension_atr: 1.5
+  target_r: 2.0
+  breakeven_r: 1.0
+  trail_start_r: 1.5
+  trail_atr: 2.5
+  max_bars_in_trade: 40
+  atr_regime_len: 100
+  atr_regime_min: 0.6
+  atr_regime_max: 2.5
+
+risk:
+  risk_per_trade_pct: 0.5       # % of equity lost if the stop is hit
+  max_daily_loss_pct: 2.0       # kill switch: flatten + halt until next trading day
+  max_drawdown_pct: 6.0         # kill switch: flatten + halt until operator resets
+  drawdown_mode: trailing       # static (from initial equity) | trailing (from equity high)
+  max_open_positions: 2
+  max_trades_per_day: 4
+  max_consecutive_losses: 3
+  cooldown_bars: 8
+  min_reward_risk: 1.5          # after spread + commission
+  max_spread_pct_of_stop: 10
+  max_data_age_sec: 120
+  daily_reset_hour_utc: 22      # forex day rolls at 17:00 New York
+  trading_hours_utc: ["07:00-16:30"]
+
+news_blackout:
+  minutes_before: 15
+  minutes_after: 15
+  events_utc: []                # e.g. ["2026-12-04T13:30"]  (NFP)
+
+instruments:
+  EURUSD:
+    tv_symbol: EURUSD
+    broker_symbol: EURUSD
+    tick_size: 0.00001
+    tick_value: 1.0             # account currency per tick per 1.0 lot
+    lot_step: 0.01
+    min_lot: 0.01
+    max_lot: 5.0
+    commission_per_lot: 7.0     # round turn, account currency
+    assumed_spread_ticks: 8     # used ONLY when the broker gives no live quote
+  MES:
+    tv_symbol: MES1!
+    broker_symbol: MESH7        # roll this every quarter
+    tick_size: 0.25
+    tick_value: 1.25
+    lot_step: 1
+    min_lot: 1
+    max_lot: 5
+    commission_per_lot: 1.24
+    assumed_spread_ticks: 1
+
+webhook:
+  host: 127.0.0.1
+  port: 8787
+  max_signal_age_sec: 90        # older alerts are stale -> rejected
+  # secret: env SENTINEL_WEBHOOK_SECRET
+
+tradovate:
+  environment: demo             # demo | live
+  account_name: ""              # blank = first account
+  # env: TRADOVATE_USERNAME TRADOVATE_PASSWORD TRADOVATE_APP_ID TRADOVATE_APP_VERSION
+  #      TRADOVATE_CID TRADOVATE_SECRET TRADOVATE_DEVICE_ID
+
+tradelocker:
+  environment: https://demo.tradelocker.com
+  # env: TRADELOCKER_USERNAME TRADELOCKER_PASSWORD TRADELOCKER_SERVER

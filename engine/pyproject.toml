@@ -1,0 +1,11 @@
+[project]
+name = "sentinel"
+version = "1.0.0"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "pandas>=2.1", "PyYAML>=6.0", "requests>=2.31"]
+
+[project.optional-dependencies]
+tradelocker = ["tradelocker"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
