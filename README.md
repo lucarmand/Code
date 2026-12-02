@@ -36,6 +36,7 @@ python -m sentinel.app --config ../config/sentinel.yaml
 curl localhost:8787/status
 ```
 
+**Get real data:** run `mt5/ExportBars.mq5` (MT5 script) to export your broker's M15 history, then backtest it.
 **MT5:** copy `mt5/SentinelEA.mq5` to `MQL5/Experts/`, compile, attach (starts signal-only).
 **TradingView:** paste `tradingview/Sentinel.pine` into the Pine editor, add to chart, create an
 alert on "alert() function calls only" pointing at your engine's `/signal` URL.
